@@ -13,7 +13,7 @@ provider for any Hermes Agent deployment (hosted default edge or self-hosted
 |---|---|
 | Recall | Injected before every LLM turn via `prefetch`; fail-open, budgeted (6,000-char injection cap, 8s socket timeout) |
 | Ingest | Every completed turn persisted in the background via `sync_turn` (`spawn_context_thread`, join-first, single-in-flight) |
-| Tools | `loft_recall`, `loft_remember`, `loft_forget`, `loft_stats`, `loft_search` (JSON-always handlers) |
+| Tools | `loft_recall`, `loft_remember`, `loft_forget`, `loft_erase_conversation`, `loft_stats`, `loft_search` (JSON-always handlers) |
 | Identity | Config → `OPENLOFT_MEMORY_AGENT_ID` → Hermes profile name → `hermes`; one pool per agent by default. Configurable via `agent_id` config key or `OPENLOFT_MEMORY_AGENT_ID` env var. Conversation scope defaults to `agent` (one pool per agent, immune to session rotation); `session` and `shared` are opt-in. |
 | Backend | Hosted `https://api.openloft.xyz/api/memory` or self-hosted `http://<host>:8100/v1/memory`; snake_case bodies always |
 
@@ -43,8 +43,11 @@ provider for any Hermes Agent deployment (hosted default edge or self-hosted
   treated like a password.
 - **Usage metering**: the hosted service meters usage per tenant,
   server-side. The plugin sends no telemetry of its own.
-- **Forgetting is invalidation, not deletion**: `loft_forget` is temporal
-  invalidation; the write-ahead log retains the fact.
+- **Soft forget vs. physical erasure**: `loft_forget` defaults to temporal
+  invalidation (retaining archive history); pass `hard_delete: true` or call
+  `loft_erase_conversation(confirm=true)` to permanently erase data across Hot
+  RAM, Cold ROM (including verbatim source turns), and the EventLog and purge
+  deleted bytes from disk.
 
 ## Adoption paths
 

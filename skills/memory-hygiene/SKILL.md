@@ -19,8 +19,21 @@ server-side; recall is injected before your turns. Use the tools to curate.
 ## When to use `loft_forget`
 
 - A fact is wrong, superseded, or the user asks you to stop using it.
-- **Forget is temporal invalidation, not deletion** — the record stops being
-  retrieved but is retained. Never claim data was erased.
+- By default (`hard_delete=false`), `loft_forget` performs **temporal
+  invalidation** — the record stops being retrieved, while archive history is
+  retained. Never claim data was erased when using the default mode.
+- When the user explicitly asks to **permanently erase or delete** a fact
+  (for example, removing sensitive data or fulfilling a deletion request),
+  call `loft_forget` with `hard_delete=true`. This physically deletes matching
+  records across Hot RAM, Cold ROM (including verbatim source turns), and the
+  EventLog and purges deleted bytes from disk.
+
+## When to use `loft_erase_conversation`
+
+- Use only when the user explicitly asks to wipe all memory for the current
+  conversation scope.
+- Requires `confirm=true` and permanently destroys every memory, verbatim
+  source turn, and event in the current conversation scope.
 
 ## Fading is a feature
 

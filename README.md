@@ -109,12 +109,9 @@ hermes memory setup   # select openloft-memory, set conversation_scope to sessio
 ## Self-hosting
 
 Point `base_url` at your memory service (`http://<host>:8100/v1/memory`) and
-mint keys per tenant. One caveat for self-hosted operators: the service's
-`POST /forget` currently passes `record_id`/`entity_name` to the engine without
-the charset allowlist its `GET /records/{id}` routes use — this plugin's client
-refuses values outside `[A-Za-z0-9_-]` before the wires as defense-in-depth.
-Patching the route to call `_path_value()` closes it server-side (see the
-memory service repo's `INTEGRATION.md`, open item 6).
+mint keys per tenant. As defense-in-depth, this plugin's client validates
+`record_id`/`entity_name` identifiers before sending `POST /forget` requests
+(matching the server's `[A-Za-z0-9_-]` identifier allowlist).
 
 ## Disclosure
 

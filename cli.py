@@ -86,14 +86,19 @@ def _run(args) -> None:
             top_k=args.top_k,
         ), indent=2))
     elif args.subcommand == "forget":
-        print("Forget = TEMPORAL INVALIDATION. The fact stops being retrieved;")
-        print("the write-ahead log retains it. This is not erasure.")
+        if args.hard:
+            print("Forget (--hard) = PHYSICAL ERASURE across Hot RAM, Cold ROM,")
+            print("(including verbatim source turns), and EventLog. Irreversible.")
+        else:
+            print("Forget = TEMPORAL INVALIDATION. The fact stops being retrieved;")
+            print("the write-ahead log retains it (pass --hard for physical erasure).")
         if not args.yes and input("Proceed? [y/N] ").strip().lower() not in {"y", "yes"}:
             sys.exit(1)
         print(json.dumps(client.forget(
             agent_id=_agent_id(),
             entity_name=None if args.record_id else args.target,
             record_id=args.record_id,
+            hard=args.hard,
         ), indent=2))
     elif args.subcommand == "backfill":
         from .provider import OpenLoftMemoryProvider
@@ -148,10 +153,12 @@ def register_cli(subparser) -> None:
                         help="Max number of facts to return")
     recall.set_defaults(func=_run, subcommand="recall")
 
-    forget = subs.add_parser("forget", help="Stop retrieving a stored fact (not erasure)")
+    forget = subs.add_parser("forget", help="Forget or physically erase a stored fact")
     forget.add_argument("target", help="Entity name to forget")
     forget.add_argument("--record-id", default=None,
                         help="Forget one record instead of a whole entity")
+    forget.add_argument("--hard", action="store_true",
+                        help="Physically erase records across Hot RAM, Cold ROM, and EventLog")
     forget.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
     forget.set_defaults(func=_run, subcommand="forget")
 
