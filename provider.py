@@ -6,8 +6,9 @@ Implements the lifecycle mapping pinned in ../HERMES_MEMORY_PLUGIN_PLAN.md §3:
 - queue_prefetch    → background warm-up only, never blocks
 - sync_turn         → background ingest via threading.Thread with
                       contextvar propagation (join-first, one in flight)
-- tools             → loft_recall / loft_remember / loft_forget / loft_stats /
-                      loft_search; JSON-always handlers via schemas + client
+- tools             → loft_recall / loft_remember / loft_forget /
+                      loft_erase_conversation / loft_stats / loft_search;
+                      JSON-always handlers via schemas + client
 - config            → profile-aware secret via get_secret + flat runtime JSON
 - phase 3 hooks     → on_pre_compress (digest-keyed, idempotent transcript
                       archive, opt-in flag + require_checkpoint) and
@@ -21,18 +22,27 @@ is stored at module or class level (multiplexed-gateway rule).
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
 import os
 import threading
-import contextvars
 import time
-from typing import Iterable
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
 
 # Documented Hermes surfaces only (catalog rule 9).
-from agent.memory_provider import MemoryProvider
-from agent.secret_scope import get_secret
+# Provided by the Hermes host process at runtime; stubbed for static analysis.
+if TYPE_CHECKING:
+    class MemoryProvider:
+        pass
+
+    def get_secret(name: str) -> str | None:
+        ...
+else:
+    from agent.memory_provider import MemoryProvider
+    from agent.secret_scope import get_secret
 
 from .client import (
     AuthError,
@@ -89,9 +99,11 @@ class OpenLoftMemoryProvider(MemoryProvider):
 
     def __init__(self) -> None:
         self._client: ServiceClient | None = None
+        self._hermes_home: str = ""
+        self._platform: str = "cli"
         self._agent_id = "hermes"
         self._conv_mode = "agent"
-        self._cfg: dict = {}
+        self._cfg: dict[str, Any] = {}
         self._identity = ""
         self._context_kind = "primary"
         self._sync_thread: threading.Thread | None = None
@@ -117,7 +129,7 @@ class OpenLoftMemoryProvider(MemoryProvider):
         except Exception:  # noqa: BLE001 - a secret-scope miss must not break agent init
             return False
 
-    def initialize(self, session_id: str, **kwargs) -> None:
+    def initialize(self, session_id: str, **kwargs: Any) -> None:
         """Bind-only: no network, no writes. All storage is remote."""
         self._hermes_home = str(kwargs.get("hermes_home") or "")
         self._platform = str(kwargs.get("platform") or "cli")
@@ -141,10 +153,10 @@ class OpenLoftMemoryProvider(MemoryProvider):
             key = ""
         self._client = ServiceClient(base_url=base, api_key=key)
 
-    def get_config_schema(self) -> list:
+    def get_config_schema(self) -> list[dict[str, Any]]:
         return [dict(f) for f in FIELDS]
 
-    def get_tool_schemas(self) -> list:
+    def get_tool_schemas(self) -> list[dict[str, Any]]:
         if not self._cfg.get("toolset_enabled", True):
             return []
         scope = self._conversation_scope()
@@ -153,7 +165,7 @@ class OpenLoftMemoryProvider(MemoryProvider):
 
     # -- lifecycle hooks --------------------------------------------------------
 
-    def prefetch(self, query: str, *, session_id: str = "", **kwargs):
+    def prefetch(self, query: str, *, session_id: str = "", **kwargs: Any) -> str | None:
         """Synchronous, budgeted, fail-open recall. Returns injectable context.
 
         If background turn ingests are degraded, prepends a one-time notice so
@@ -191,7 +203,7 @@ class OpenLoftMemoryProvider(MemoryProvider):
             return shrink(f"{notice}\n\n{trimmed}", budget)
         return trimmed
 
-    def queue_prefetch(self, query: str, *, session_id: str = "", **kwargs) -> None:
+    def queue_prefetch(self, query: str, *, session_id: str = "", **kwargs: Any) -> None:
         """Fire-and-forget warm-up; result discarded."""
         if not self._ready() or not self._cfg.get("warm_next_turn", True):
             return
@@ -202,8 +214,15 @@ class OpenLoftMemoryProvider(MemoryProvider):
         except Exception as exc:  # noqa: BLE001
             logger.debug("openloft-memory: warm skipped (%s)", exc)
 
-    def sync_turn(self, user_content: str, assistant_content: str, *,
-                  session_id: str = "", messages=None, **kwargs) -> None:
+    def sync_turn(
+        self,
+        user_content: str,
+        assistant_content: str,
+        *,
+        session_id: str = "",
+        messages: list[dict[str, Any]] | None = None,
+        **kwargs: Any,
+    ) -> None:
         """Non-blocking ingest: join-first, one in flight, never blocks a turn."""
         if not self._ready() or not self._cfg.get("ingest_enabled", True):
             return
@@ -230,10 +249,10 @@ class OpenLoftMemoryProvider(MemoryProvider):
     def system_prompt_block(self) -> str | None:
         return SYSTEM_PROMPT_BLOCK
 
-    def on_session_end(self, messages, **kwargs) -> None:
+    def on_session_end(self, messages: Any, **kwargs: Any) -> None:
         """Turn-level ingest already persisted; nothing to flush in v1."""
 
-    def shutdown(self, **kwargs) -> None:
+    def shutdown(self, **kwargs: Any) -> None:
         thread = self._sync_thread
         if thread is not None:
             try:
@@ -243,10 +262,14 @@ class OpenLoftMemoryProvider(MemoryProvider):
 
     # -- phase 3 hardening hooks ----------------------------------------------
 
-    def on_pre_compress(self, messages: list, *,
-                        require_checkpoint: bool = False,
-                        conversation_id: str | None = None,
-                        **kwargs) -> str:
+    def on_pre_compress(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        require_checkpoint: bool = False,
+        conversation_id: str | None = None,
+        **kwargs: Any,
+    ) -> str:
         """Archive transcript evidence before context compression (Phase 3, 3.1).
 
         The transcript is hashed to a content digest and persisted via
@@ -294,8 +317,14 @@ class OpenLoftMemoryProvider(MemoryProvider):
                          "proceeds without this archive", exc)
             return ""
 
-    def on_memory_write(self, action: str, target: str, content: str,
-                        metadata: dict | None = None, **kwargs) -> dict | None:
+    def on_memory_write(
+        self,
+        action: str,
+        target: str,
+        content: str,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any] | None:
         """Mirror explicit memory writes (MEMORY.md / USER.md edits) into
         OpenLoft as searchable records (Phase 3, 3.2).
 
@@ -346,10 +375,15 @@ class OpenLoftMemoryProvider(MemoryProvider):
             logger.error("openloft-memory: write mirror failed (%s)", exc)
             return {"mirrored": False, "error": str(exc)}
 
-    def on_session_switch(self, new_session_id: str, *,
-                          parent_session_id: str = "",
-                          reset: bool = False, rewound: bool = False,
-                          **kwargs) -> None:
+    def on_session_switch(
+        self,
+        new_session_id: str,
+        *,
+        parent_session_id: str = "",
+        reset: bool = False,
+        rewound: bool = False,
+        **kwargs: Any,
+    ) -> None:
         """Handle Hermes session_id rotation (Phase 3.4).
 
         When Hermes switches session_id mid-process (/resume, /branch,
@@ -364,7 +398,7 @@ class OpenLoftMemoryProvider(MemoryProvider):
         logger.debug("openloft-memory: session switched to %s (parent=%s, reset=%s)",
                      new_session_id, parent_session_id, reset)
 
-    def get_status_config(self, provider_config: dict) -> dict:
+    def get_status_config(self, provider_config: dict[str, Any]) -> dict[str, Any]:
         """Return status fields for `hermes memory status` display."""
         with self._ingest_state_lock:
             last_error = self._last_ingest_error
@@ -393,13 +427,15 @@ class OpenLoftMemoryProvider(MemoryProvider):
 
     # -- phase 3.4 backfill ------------------------------------------------------
 
-    def backfill(self,
-                 sessions: Iterable[dict],
-                 *,
-                 limit: int | None = None,
-                 batch_size: int | None = None,
-                 rate_ms: int | None = None,
-                 dry_run: bool = False) -> dict:
+    def backfill(
+        self,
+        sessions: Iterable[dict[str, Any]],
+        *,
+        limit: int | None = None,
+        batch_size: int | None = None,
+        rate_ms: int | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
         """Ingest historical session transcripts into OpenLoft (Phase 3.4).
 
         Each session dict: {"session_id": str, "messages": [{"role": ..., "content": ...}, ...]}
@@ -428,7 +464,7 @@ class OpenLoftMemoryProvider(MemoryProvider):
 
         ingested = 0
         skipped = 0
-        errors: list[dict] = []
+        errors: list[dict[str, Any]] = []
         digests: list[str] = []
         count = 0
 
@@ -487,7 +523,7 @@ class OpenLoftMemoryProvider(MemoryProvider):
 
     # -- config write path -------------------------------------------------------
 
-    def save_config(self, values: dict, hermes_home: str) -> None:
+    def save_config(self, values: dict[str, Any], hermes_home: str) -> None:
         """Persist non-secret settings (plan §4.1).
 
         Path convention from the Desktop panel (STORAGE_FLAT_JSON):
@@ -509,13 +545,13 @@ class OpenLoftMemoryProvider(MemoryProvider):
 
     # -- tool calls ----------------------------------------------------------------
 
-    def handle_tool_call(self, tool_name: str, args: dict, **kwargs) -> str:
+    def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs: Any) -> str:
         try:
             return json.dumps(self._dispatch(tool_name, dict(args or {})))
         except Exception as exc:  # noqa: BLE001 - handlers never raise
             return json.dumps({"error": friendly_error(exc)})
 
-    def _dispatch(self, tool_name: str, args: dict) -> dict:
+    def _dispatch(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not self._ready():
             raise NotProvisioned("memory backend is not configured or keyless")
         assert self._client is not None
@@ -551,8 +587,24 @@ class OpenLoftMemoryProvider(MemoryProvider):
                 entity_name=args.get("entity_name"),
                 record_id=args.get("record_id"),
                 conversation_id=conversation_id,
+                hard=bool(args.get("hard_delete", False)),
             )
             logger.debug("openloft-memory: tool loft_forget ok (%s ms)",
+                         _elapsed_ms(started))
+            return res
+        if tool_name == "loft_erase_conversation":
+            if args.get("confirm") is not True:
+                return {
+                    "erased": False,
+                    "error": "Pass confirm=true to permanently erase the entire conversation.",
+                }
+            started = time.monotonic()
+            res = self._client.erase_conversation(
+                agent_id=self._agent_id,
+                conversation_id=conversation_id,
+                confirm=True,
+            )
+            logger.debug("openloft-memory: tool loft_erase_conversation ok (%s ms)",
                          _elapsed_ms(started))
             return res
         if tool_name == "loft_stats":
@@ -573,12 +625,14 @@ class OpenLoftMemoryProvider(MemoryProvider):
             logger.debug("openloft-memory: tool loft_search ok (%s ms)",
                          _elapsed_ms(started))
             return res
-        raise ScopeError(f"unknown tool '{tool_name}' — valid: loft_recall, loft_remember, "
-                         "loft_forget, loft_stats, loft_search")
+        raise ScopeError(
+            f"unknown tool '{tool_name}' — valid: loft_recall, loft_remember, "
+            "loft_forget, loft_erase_conversation, loft_stats, loft_search"
+        )
 
     # -- internals -------------------------------------------------------------------
 
-    def _spawn(self, job, name: str):
+    def _spawn(self, job: Callable[[], None], name: str) -> threading.Thread:
         """Spawn a background thread with contextvar propagation.
 
         Hermes v0.19.0 doesn't provide ``spawn_context_thread``, so we
@@ -601,7 +655,7 @@ class OpenLoftMemoryProvider(MemoryProvider):
     def _conversation_scope(self, session_id: str = "") -> str | None:
         return resolve_conversation_id(self._conv_mode, session_id)
 
-    def _load_runtime_config(self) -> dict:
+    def _load_runtime_config(self) -> dict[str, Any]:
         try:
             raw = runtime_config_path(self._hermes_home).read_text() if self._hermes_home else ""
         except OSError:
@@ -676,7 +730,12 @@ class OpenLoftMemoryProvider(MemoryProvider):
             f"memory saving is degraded.]"
         )
 
-    def _ingest(self, payload: list, session_id: str, previous: threading.Thread | None) -> None:
+    def _ingest(
+        self,
+        payload: list[dict[str, Any]],
+        session_id: str,
+        previous: threading.Thread | None,
+    ) -> None:
         if previous is not None:
             try:
                 previous.join(timeout=_SYNC_JOIN_TIMEOUT)

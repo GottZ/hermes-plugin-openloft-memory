@@ -68,12 +68,18 @@ class TestAvailabilityGate:
 
 
 class TestToolSurface:
-    def test_five_tools_by_default(self):
+    def test_six_tools_by_default(self):
         prov, httpd = provider()
         try:
             names = [s["name"] for s in prov.get_tool_schemas()]
-            assert names == ["loft_recall", "loft_remember", "loft_forget",
-                             "loft_stats", "loft_search"]
+            assert names == [
+                "loft_recall",
+                "loft_remember",
+                "loft_forget",
+                "loft_erase_conversation",
+                "loft_stats",
+                "loft_search",
+            ]
         finally:
             httpd.shutdown()
 
@@ -170,6 +176,39 @@ class TestToolDispatch:
         try:
             out = json.loads(prov.handle_tool_call("loft_stats", {}))
             assert out.get("ok") is True or "error" in out
+        finally:
+            httpd.shutdown()
+
+    def test_loft_forget_forwards_hard_delete(self, monkeypatch):
+        monkeypatch.setenv("OPENLOFT_MEMORY_API_KEY", "nmafc_probe.secret")
+        prov, httpd = provider()
+        try:
+            SubstrateStub.seen = {}
+            out = json.loads(prov.handle_tool_call(
+                "loft_forget", {"entity_name": "secret_key", "hard_delete": True}
+            ))
+            assert out.get("ok") is True
+            assert SubstrateStub.seen["path"].endswith("/forget")
+            assert SubstrateStub.seen["body"]["entity_name"] == "secret_key"
+            assert SubstrateStub.seen["body"]["hard"] is True
+        finally:
+            httpd.shutdown()
+
+    def test_loft_erase_conversation_guards_confirm(self, monkeypatch):
+        monkeypatch.setenv("OPENLOFT_MEMORY_API_KEY", "nmafc_probe.secret")
+        prov, httpd = provider()
+        try:
+            SubstrateStub.seen = {}
+            denied = json.loads(prov.handle_tool_call("loft_erase_conversation", {}))
+            assert denied["erased"] is False
+            assert SubstrateStub.seen == {}
+
+            ok = json.loads(prov.handle_tool_call(
+                "loft_erase_conversation", {"confirm": True}
+            ))
+            assert ok.get("ok") is True
+            assert SubstrateStub.seen["path"].endswith("/erase/conversation")
+            assert SubstrateStub.seen["body"]["confirm"] is True
         finally:
             httpd.shutdown()
 

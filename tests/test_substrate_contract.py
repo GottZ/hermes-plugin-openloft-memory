@@ -149,3 +149,46 @@ class TestSubScopeCharset:
             assert exc.code == 400
             detail = json.loads(exc.read().decode("utf-8", errors="replace")).get("detail", "")
             assert "letters" in detail
+
+
+class TestHardErasureContract:
+    def test_forget_hard_true_and_erase_conversation_against_real_substrate(self):
+        c = client("acme")
+        conv = "contract_hard_erase"
+        canary = "CONTRACT_CANARY_48219"
+
+        rem = c.remember(
+            [{"role": "user", "content": f"Contract secret {canary}"}],
+            agent_id="isol",
+            conversation_id=conv,
+        )
+        assert rem["updates_ingested"] >= 1
+        assert canary in c.recall(canary, agent_id="isol", conversation_id=conv)["context"]
+
+        # Hard-delete by record_id found via vector search.
+        hits = c.search(canary, agent_id="isol", conversation_id=conv)["results"]
+        assert hits
+        rec_id = hits[0]["record"]["id"] if "record" in hits[0] else hits[0]["id"]
+        erased = c.forget(
+            agent_id="isol", record_id=rec_id, conversation_id=conv, hard=True
+        )
+        assert erased["semantics"] == "physical_erasure"
+        assert erased["hot_deleted"] == 1
+        assert erased["cold_deleted"] >= 1
+        assert erased["purged_on_disk"] is True
+        assert canary not in c.recall(canary, agent_id="isol", conversation_id=conv)["context"]
+
+        # Add another fact and wipe the conversation via POST /erase/conversation.
+        c.remember(
+            [{"role": "user", "content": "Wipeable contract note"}],
+            agent_id="isol",
+            conversation_id=conv,
+        )
+        wiped = c.erase_conversation(
+            agent_id="isol", conversation_id=conv, confirm=True
+        )
+        assert wiped["erased"] is True
+        assert wiped["semantics"] == "physical_erasure"
+        assert wiped["hot_deleted"] >= 1
+        assert wiped["purged_on_disk"] is True
+        assert c.stats(agent_id="isol", conversation_id=conv)["turn"] == 0

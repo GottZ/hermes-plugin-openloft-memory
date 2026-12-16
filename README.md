@@ -2,7 +2,7 @@
 
 Persistent, graph-backed long-term memory for **any** [Hermes Agent](https://hermes-agent.nousresearch.com)
 deployment, backed by OpenLoft Memory. Recall is injected before every turn,
-turns are ingested after every turn, and the agent gets five `loft_*` memory
+turns are ingested after every turn, and the agent gets six `loft_*` memory
 tools. Works with the hosted service or a self-hosted memory backend.
 
 Zero Python dependencies — the client is pure stdlib, so the plugin installs
@@ -16,7 +16,8 @@ with no dependency consent step anywhere.
 | Automatic ingest | Every completed turn is persisted on a background thread; extraction runs server-side; at most one ingest in flight, queued turns never block the agent |
 | `loft_recall(query)` | On-demand read-only retrieval |
 | `loft_remember(text)` | Explicit curation ("remember that I prefer dark mode") |
-| `loft_forget(entity_or_id)` | **Temporal invalidation** — the fact stops being retrieved; the write-ahead log retains it. This is **not** erasure |
+| `loft_forget(entity_or_id, hard_delete=false)` | **Temporal invalidation** by default (history retained); set `hard_delete=true` for **physical erasure** across Hot RAM, Cold ROM (including verbatim turns), and EventLog |
+| `loft_erase_conversation(confirm=true)` | **Physical wipe** of every memory, verbatim source turn, timestamp, and event for the current conversation scope |
 | `loft_stats()` | Turn number plus hot/cold/event counts for this agent's store |
 | `loft_search(query)` | Scored vector search over stored records |
 
@@ -131,8 +132,11 @@ Things you would want to know before installing:
   treated like a password.
 - **Usage metering**: the hosted service meters usage per tenant, server-side.
   The plugin sends no telemetry of its own.
-- **Forgetting is invalidation, not deletion**: `loft_forget` and future
-  retention semantics keep server-side logs; retention arises from decay.
+- **Soft forget vs. physical erasure**: `loft_forget` defaults to temporal
+  invalidation (retaining archive history); pass `hard_delete: true` or call
+  `loft_erase_conversation(confirm=true)` to permanently erase data across Hot
+  RAM, Cold ROM (including verbatim source turns), and the EventLog and purge
+  deleted bytes from disk.
 
 ## Design notes
 

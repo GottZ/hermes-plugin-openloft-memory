@@ -58,15 +58,21 @@ class TestFriendlyError:
 
 
 class TestToolSchemas:
-    def test_five_tools_with_names(self):
+    def test_six_tools_with_names(self):
         names = [s["name"] for s in tool_schemas()]
         assert names == ["loft_recall", "loft_remember", "loft_forget",
-                         "loft_stats", "loft_search"]
+                         "loft_erase_conversation", "loft_stats", "loft_search"]
 
-    def test_forget_is_not_erasure(self):
+    def test_forget_documents_soft_default_and_hard_delete_option(self):
         forget = next(s for s in tool_schemas() if s["name"] == "loft_forget")
         assert "temporal invalidation" in forget["description"]
-        assert "not deleted" in forget["description"]
+        assert "physical erasure" in forget["description"]
+        assert "hard_delete" in forget["parameters"]["properties"]
+
+    def test_erase_conversation_requires_confirm(self):
+        erase = next(s for s in tool_schemas() if s["name"] == "loft_erase_conversation")
+        assert erase["parameters"]["required"] == ["confirm"]
+        assert erase["parameters"]["properties"]["confirm"]["type"] == "boolean"
 
     def test_schemas_are_jsonable(self):
         import json
@@ -74,4 +80,5 @@ class TestToolSchemas:
 
     def test_system_prompt_honest_decay_copy(self):
         assert "feature" in SYSTEM_PROMPT_BLOCK
-        assert "not erasure" in SYSTEM_PROMPT_BLOCK
+        assert "physical erasure" in SYSTEM_PROMPT_BLOCK
+        assert "loft_erase_conversation" in SYSTEM_PROMPT_BLOCK

@@ -41,6 +41,7 @@ import urllib.request
 from pathlib import Path
 
 from nmafc.integration.base import EmbeddingProvider, LLMProvider
+from nmafc.schemas.memory import MemoryStateUpdate, MemoryType
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SERVICE_DIR = PLUGIN_ROOT.parent / "backend" / "memory-service"
@@ -49,29 +50,59 @@ DEFAULT_SERVICE_DIR = PLUGIN_ROOT.parent / "backend" / "memory-service"
 SECRETS = {"acme": "a" * 40, "other": "b" * 40}
 
 
+def _hash_token(token: str) -> int:
+    h = 2166136261
+    for ch in token:
+        h = ((h ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+    return h
+
+
 class FakeLLM(LLMProvider):
-    """Extraction stand-in: a silent reply and no memory updates. This suite
-    is read-only, so remember() is never exercised end-to-end."""
+    """Deterministic extraction stand-in so both read-only and write/erasure
+    contract tests run offline against the real memory-service."""
 
-    async def chat_with_extraction(self, messages, system_prompt):
-        return "", []
+    async def chat_with_extraction(self, messages=None, system_prompt=None, **kw):
+        msgs = kw.get("messages") or messages or []
+        if not isinstance(msgs, list):
+            msgs = list(msgs)
+        user = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "user"), "")
+        text = str(user).strip()
+        if not text:
+            return "", []
+        return f"ack: {text[:40]}", [
+            MemoryStateUpdate(
+                entity_name="contract_fact",
+                fact_content=text,
+                memory_type=MemoryType.CORE_ANCHOR,
+                valid_at="2026-05-14",
+            )
+        ]
 
-    async def chat(self, messages, system_prompt):
-        return ""
+    async def chat(self, messages=None, system_prompt=None, **kw):
+        return "ok"
 
 
 class FakeEmbedding(EmbeddingProvider):
-    """Deterministic 384-dim vectors (the config's embedding_dim). No model
-    download, no ONNX runtime — the ANN query path itself is fully real.
-    Per-query embed_single() comes from the engine ABC's default."""
+    """Deterministic 384-dim hashed bag-of-words vectors (the config's
+    embedding_dim). No model download, no ONNX runtime — ANN retrieval matches
+    overlapping tokens cleanly."""
 
     dim = 384
 
     async def embed(self, texts):
         out = []
         for text in texts:
-            seed = hashlib.blake2b((text or " ").encode("utf-8"), digest_size=16).digest()
-            out.append([(seed[i % len(seed)] / 127.5) - 1.0 for i in range(self.dim)])
+            vec = [0.0] * self.dim
+            tokens = [t.strip(".,!?:;\"'()") for t in str(text or "").lower().split()]
+            tokens = [t for t in tokens if t]
+            if not tokens:
+                seed = hashlib.blake2b(b" ", digest_size=16).digest()
+                out.append([(seed[i % len(seed)] / 127.5) - 1.0 for i in range(self.dim)])
+                continue
+            for tok in tokens:
+                vec[_hash_token(tok) % self.dim] += 1.0
+            norm = sum(v * v for v in vec) ** 0.5 or 1.0
+            out.append([v / norm for v in vec])
         return out
 
 

@@ -52,6 +52,17 @@ class TestWireFormat:
         make(server_url).recall("q", agent_id="acme", conversation_id="conv-1")
         assert SubstrateStub.seen["body"]["conversation_id"] == "conv-1"
 
+    def test_search_sends_top_k_matching_strict_substrate(self, server_url):
+        from stubserver import SubstrateStub
+        make(server_url).search("needle", agent_id="acme", limit=5, conversation_id="c1")
+        assert SubstrateStub.seen["path"].endswith("/records/search")
+        assert SubstrateStub.seen["body"] == {
+            "query": "needle",
+            "top_k": 5,
+            "agent_id": "acme",
+            "conversation_id": "c1",
+        }
+
 
 class TestTaxonomy:
     def test_403_is_auth_error(self, server_url):
@@ -114,6 +125,28 @@ class TestForgetShape:
     def test_forget_accepts_real_record_id_shapes(self, server_url):
         res = make(server_url).forget(agent_id="acme", record_id="4f9c2c1e-1")
         assert res.get("ok") is True
+
+    def test_forget_hard_true_sends_hard_flag(self, server_url):
+        from stubserver import SubstrateStub
+        res = make(server_url).forget(agent_id="acme", entity_name="secret", hard=True)
+        assert res.get("ok") is True
+        assert SubstrateStub.seen["path"].endswith("/forget")
+        assert SubstrateStub.seen["body"]["hard"] is True
+
+    def test_erase_conversation_requires_confirm_and_posts_route(self, server_url):
+        from stubserver import SubstrateStub
+        with pytest.raises(ScopeError):
+            make(server_url).erase_conversation(agent_id="acme")
+        res = make(server_url).erase_conversation(
+            agent_id="acme", conversation_id="conv-1", confirm=True
+        )
+        assert res.get("ok") is True
+        assert SubstrateStub.seen["path"].endswith("/erase/conversation")
+        assert SubstrateStub.seen["body"] == {
+            "agent_id": "acme",
+            "conversation_id": "conv-1",
+            "confirm": True,
+        }
 
 
 class TestRemember:

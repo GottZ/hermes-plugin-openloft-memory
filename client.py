@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any
 
 from .scope import SCOPE_RE
 
@@ -36,6 +37,7 @@ DEFAULT_TIMEOUTS = {
     "stats": 5,
     "search": 10,
     "forget": 20,
+    "erase_conversation": 30,
 }
 
 
@@ -86,7 +88,13 @@ class ServiceClient:
 
     # -- plumbing -----------------------------------------------------------
 
-    def request(self, method: str, path: str, body: dict | None = None, timeout: float | None = None):
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """One HTTP call with the plan's retry policy. Returns parsed JSON."""
         url = f"{self.base_url}{path}"
         data = None
@@ -108,7 +116,8 @@ class ServiceClient:
                 )
                 with urllib.request.urlopen(req, timeout=timeout or self.default_timeout) as resp:
                     raw = resp.read()
-                    return json.loads(raw) if raw else {}
+                    parsed = json.loads(raw) if raw else {}
+                    return parsed if isinstance(parsed, dict) else {"result": parsed}
             except urllib.error.HTTPError as exc:
                 raise self._classify(exc) from None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
@@ -161,13 +170,24 @@ class ServiceClient:
         if status == 429:
             return RateLimited(detail or "rate limited", status=status, code=code or "rate_limited")
         if status == 400:
-            return ScopeError(detail or "invalid sub-scope", status=status, code=code or "invalid_request")
+            return ScopeError(
+                detail or "invalid sub-scope", status=status, code=code or "invalid_request"
+            )
         suffix = f": {detail}" if detail else ""
-        return ServiceErrorCatchall(f"memory backend error {status}{suffix}", status=status, code=code)
+        return ServiceErrorCatchall(
+            f"memory backend error {status}{suffix}", status=status, code=code
+        )
 
     # -- substrate operations (plan §3.4) -----------------------------------
 
-    def recall(self, query: str, *, agent_id: str, top_k: int = 8, conversation_id: str | None = None):
+    def recall(
+        self,
+        query: str,
+        *,
+        agent_id: str,
+        top_k: int = 8,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
         """Read-only retrieval. No writes, no reinforcement — safe to poll."""
         return self.request(
             "POST", "/recall",
@@ -176,7 +196,13 @@ class ServiceClient:
             timeout=DEFAULT_TIMEOUTS["recall"],
         )
 
-    def remember(self, messages: list, *, agent_id: str, conversation_id: str | None = None):
+    def remember(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        agent_id: str,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
         """Ingest a transcript; costs one server-side extraction call."""
         return self.request(
             "POST", "/remember",
@@ -185,36 +211,75 @@ class ServiceClient:
             timeout=DEFAULT_TIMEOUTS["remember"],
         )
 
-    def forget(self, *, agent_id: str, entity_name: str | None = None,
-               record_id: str | None = None, conversation_id: str | None = None):
-        """Temporal invalidation, not erasure."""
+    def forget(
+        self,
+        *,
+        agent_id: str,
+        entity_name: str | None = None,
+        record_id: str | None = None,
+        conversation_id: str | None = None,
+        hard: bool = False,
+        scrub_turn_text: bool = True,
+    ) -> dict[str, Any]:
+        """Temporal invalidation by default; physical erasure when `hard=True`."""
         payload = _drop_none({"agent_id": agent_id, "conversation_id": conversation_id,
                                "entity_name": entity_name, "record_id": record_id})
+        if hard:
+            payload["hard"] = True
+            if not scrub_turn_text:
+                payload["scrub_turn_text"] = False
         if ("entity_name" in payload) == ("record_id" in payload):
             raise ScopeError("forget needs exactly one of entity_name / record_id")
-        # The substrate allowlists these values on its GET record paths but not
-        # on forget itself; the engine splices record ids into a shared-table
-        # predicate, so anything outside the scope charset is refused HERE.
+        # Defense-in-depth charset guard alongside server-side escaping.
         for key in ("entity_name", "record_id"):
             if key in payload and not SCOPE_RE.match(str(payload[key])):
                 raise ScopeError(f"{key} may contain only letters, digits, '-' and '_'")
         return self.request("POST", "/forget", body=payload, timeout=DEFAULT_TIMEOUTS["forget"])
 
-    def stats(self, *, agent_id: str, conversation_id: str | None = None):
+    def erase_conversation(
+        self,
+        *,
+        agent_id: str,
+        conversation_id: str | None = None,
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Physically erase every memory, turn text, timestamp, and event for one scope."""
+        if not confirm:
+            raise ScopeError("erase_conversation requires confirm=True")
+        payload = _drop_none({
+            "agent_id": agent_id,
+            "conversation_id": conversation_id,
+            "confirm": True,
+        })
+        return self.request(
+            "POST", "/erase/conversation",
+            body=payload,
+            timeout=DEFAULT_TIMEOUTS["erase_conversation"],
+        )
+
+    def stats(
+        self, *, agent_id: str, conversation_id: str | None = None
+    ) -> dict[str, Any]:
         counts = _drop_none({"agent_id": agent_id, "conversation_id": conversation_id})
         suffix = f"?{urllib.parse.urlencode(counts)}" if counts else ""
         return self.request("GET", f"/stats{suffix}", timeout=DEFAULT_TIMEOUTS["stats"])
 
-    def search(self, query: str, *, agent_id: str, limit: int = 10,
-               conversation_id: str | None = None):
+    def search(
+        self,
+        query: str,
+        *,
+        agent_id: str,
+        limit: int = 10,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
         return self.request(
             "POST", "/records/search",
-            body=_drop_none({"query": query, "limit": limit, "agent_id": agent_id,
+            body=_drop_none({"query": query, "top_k": limit, "agent_id": agent_id,
                               "conversation_id": conversation_id}),
             timeout=DEFAULT_TIMEOUTS["search"],
         )
 
 
-def _drop_none(payload: dict) -> dict:
+def _drop_none(payload: dict[str, Any]) -> dict[str, Any]:
     """The substrate ignores absent fields; None must never be serialized."""
     return {k: v for k, v in payload.items() if v is not None}

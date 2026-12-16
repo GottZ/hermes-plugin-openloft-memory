@@ -6,14 +6,16 @@ any machine. The provider module threads these through.
 
 from __future__ import annotations
 
+from typing import Any
 
 SYSTEM_PROMPT_BLOCK = """
 Long-term memory is provided by OpenLoft Memory. Relevant memories are
 automatically recalled before each turn; you also have memory tools:
 loft_recall (read what it knows), loft_remember (save a fact), loft_forget
-(stop retrieving a fact — stored data is retained; this is not erasure),
-loft_stats, loft_search. Facts decay on a curve — fading is a feature, not a
-bug.
+(stop retrieving a fact via temporal invalidation, or pass hard_delete=true for
+permanent physical erasure), loft_erase_conversation (permanently wipe a
+conversation scope with confirm=true), loft_stats, loft_search. Facts decay on
+a curve — fading is a feature, not a bug.
 """.strip()
 
 
@@ -26,7 +28,7 @@ def shrink(text: str, budget: int) -> str:
     return f"{text[:head]}\n…[{len(text) - budget} chars trimmed]…\n{text[-tail:]}"
 
 
-def turn_payload(user: str, assistant: str) -> list:
+def turn_payload(user: str, assistant: str) -> list[dict[str, str]]:
     """OpenAI-style minimal transcript for remember, no-op when both empty."""
     payload = [
         {"role": "user", "content": str(user or "")},
@@ -52,8 +54,9 @@ def friendly_error(exc: Exception) -> str:
     return text
 
 
-def tool_schemas(agent_suffix: str = "") -> list:
-    """Model-facing schemas. Honest verbs: forget INVALIDATES, it does not erase."""
+def tool_schemas(agent_suffix: str = "") -> list[dict[str, Any]]:
+    """Model-facing schemas. Honest verbs: forget invalidates by default;
+    hard_delete=true and loft_erase_conversation perform physical erasure."""
     return [
         {
             "name": "loft_recall",
@@ -82,16 +85,41 @@ def tool_schemas(agent_suffix: str = "") -> list:
         },
         {
             "name": "loft_forget",
-            "description": "Make a stored fact stop being retrieved "
-                           "(temporal invalidation — the data is retained, not deleted).",
+            "description": "Make a stored fact stop being retrieved. Defaults to "
+                           "temporal invalidation (history retained); pass "
+                           "hard_delete=true for irreversible physical erasure "
+                           "across Hot RAM, Cold ROM, verbatim turns, and EventLog.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "entity_name": {"type": "string",
-                                    "description": "Forget all facts about this entity"},
-                    "record_id": {"type": "string", "description": "Forget one record"},
+                                    "description": "Forget or erase all facts about this entity"},
+                    "record_id": {"type": "string", "description": "Forget or erase one record"},
+                    "hard_delete": {
+                        "type": "boolean",
+                        "description": (
+                            "Set true to physically erase data from all storage tiers "
+                            "instead of soft invalidation (default false)"
+                        ),
+                    },
                 },
                 "required": [],
+            },
+        },
+        {
+            "name": "loft_erase_conversation",
+            "description": "Permanently erase every memory, verbatim source turn, "
+                           "timestamp, and cognitive event for the current conversation "
+                           "scope. Requires confirm=true explicitly.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute the permanent conversation wipe",
+                    },
+                },
+                "required": ["confirm"],
             },
         },
         {
